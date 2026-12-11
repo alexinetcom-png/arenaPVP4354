@@ -1,0 +1,19 @@
+name: BoatGP
+version: '1.1.0'
+main: io.github.arenapvp.boatgp.BoatGP
+api-version: '26.3'
+description: Команды, пилоты и лодки чемпионата BoatGP для ArenaPVP4354
+commands:
+  boatgp:
+    description: Управление командами BoatGP
+    usage: /boatgp help
+    permission: boatgp.view
+permissions:
+  boatgp.view:
+    description: Просмотр команд и состава BoatGP
+    default: true
+  boatgp.admin:
+    description: Управление командами, составом и лодками BoatGP
+    default: op
+    children:
+      boatgp.view: true
