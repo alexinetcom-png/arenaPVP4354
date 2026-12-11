@@ -22,7 +22,7 @@
 ## Рисунок на лодке
 
 1. Установи новый JAR и запусти сервер один раз, чтобы появился `plugins/BoatGP/config.yml`.
-2. Укажи [прямую ссылку на ресурспак релиза](https://github.com/alexinetcom-png/arenaPVP4354/releases/download/v1.2.0/BoatGP-1.2.0-resource-pack.zip) в поле `livery-pack-url` в `plugins/BoatGP/config.yml` и перезапусти сервер. BoatGP предложит этот ресурспак при входе.
+2. Укажи [прямую ссылку на ресурспак релиза](https://raw.githubusercontent.com/alexinetcom-png/arenaPVP4354/12b2149bda0d20f136d1f74ecfbf89971debefe8/BoatGP-1.2.0-resource-pack.zip) в поле `livery-pack-url` в `plugins/BoatGP/config.yml` и перезапусти сервер. BoatGP предложит этот ресурспак при входе.
 3. Открой `boatgp-editor.html` в обычном браузере. Веди кистью мышью по полотну, переключай борта и используй ластик или отмену.
 4. Нажми **«Скопировать код»**. В игре открой **`/boatgp` → команда → Рисунок на лодке**, вставь код и сохрани.
 
