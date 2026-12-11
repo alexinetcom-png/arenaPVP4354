@@ -14,19 +14,34 @@ import org.bukkit.entity.TextDisplay;
 final class BoatLabels {
     private final Map<UUID, TextDisplay> displays = new HashMap<>();
 
+    private final BoatPaint paint;
+
+    BoatLabels(BoatPaint paint) {
+        this.paint = paint;
+    }
+
     void update(Roster roster) {
         for (var player : Bukkit.getOnlinePlayers()) {
             UUID id = player.getUniqueId();
             Roster.Member member = roster.members().get(id);
-            if (member == null || member.number() == null || member.boat() == null
+            if (member == null || member.boat() == null
                     || !(player.getVehicle() instanceof Boat boat)
                     || !boat.getType().getKey().equals(member.boat().getKey())) {
                 remove(id);
+                paint.remove(id);
                 continue;
             }
 
             var passengers = boat.getPassengers();
             if (passengers.isEmpty() || !passengers.getFirst().equals(player)) {
+                remove(id);
+                paint.remove(id);
+                continue;
+            }
+
+            Roster.Team team = roster.teams().get(member.team());
+            paint.update(id, boat, team.livery());
+            if (member.number() == null) {
                 remove(id);
                 continue;
             }
@@ -35,7 +50,7 @@ final class BoatLabels {
             position.setYaw(0);
             position.setPitch(0);
             Component text = Component.text("#" + member.number() + " " + player.getName(),
-                    roster.teams().get(member.team()).color());
+                    team.color());
             TextDisplay display = displays.get(id);
             if (display == null || !display.isValid() || display.getWorld() != position.getWorld()) {
                 remove(id);

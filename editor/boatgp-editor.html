@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Редактор ливрей BoatGP</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101725; color: #eef4fa; }
+    body { margin: 0; }
+    main { max-width: 760px; margin: auto; padding: 2rem 1rem 3rem; }
+    h1 { margin: 0; font-size: clamp(1.65rem, 5vw, 2.5rem); }
+    p { color: #b9c9de; margin: .55rem 0 1.25rem; }
+    .bar, #palette { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin: .8rem 0; }
+    button, select, textarea { font: inherit; }
+    button, select { background: #1c2a3e; border: 1px solid #536a84; color: #eff5ff; padding: .5rem .75rem; border-radius: .45rem; }
+    button { cursor: pointer; }
+    button[aria-pressed="true"], #export { background: #8ed3ff; border-color: #8ed3ff; color: #152232; }
+    :focus-visible { outline: 2px solid #f5cc62; outline-offset: 3px; }
+    button:disabled { opacity: .48; cursor: default; }
+    #palette button { width: 2rem; height: 2rem; padding: 0; }
+    #palette button[aria-pressed="true"] { outline: 2px solid #8ed3ff; outline-offset: 2px; }
+    canvas { display: block; width: 100%; aspect-ratio: 4; border-radius: .45rem; cursor: crosshair;
+      background: repeating-conic-gradient(#2a3a51 0% 25%, #1c2b40 0% 50%) 0 0 / 8.33333% 33.33333%;
+      image-rendering: pixelated; touch-action: none; }
+    textarea { box-sizing: border-box; width: 100%; min-height: 6rem; padding: .7rem;
+      background: #0c1320; color: #e7f1ff; border: 1px solid #465e7d; border-radius: .45rem; overflow-wrap: anywhere; }
+    label { color: #d7e5f7; }
+    #status { min-height: 1.5em; margin: .4rem 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Редактор ливрей BoatGP</h1>
+    <p>Выбери борт и веди кистью по полотну. Изменения обоих бортов сохраняются в одном коде.</p>
+    <div class="bar" aria-label="Борт лодки">
+      <button id="left" type="button" aria-pressed="true">Левый борт</button>
+      <button id="right" type="button" aria-pressed="false">Правый борт</button>
+    </div>
+    <canvas id="canvas" width="24" height="6" aria-label="Полотно для рисунка, 24 на 6 пикселей"></canvas>
+    <div id="palette" aria-label="Цвет кисти"></div>
+    <div class="bar">
+      <button id="erase" type="button" aria-pressed="false">Ластик</button>
+      <label for="width">Кисть</label>
+      <select id="width">
+        <option value="1">1 пиксель</option><option value="2">2 пикселя</option><option value="3">3 пикселя</option>
+      </select>
+      <button id="undo" type="button" disabled>Отменить</button>
+      <button id="clear" type="button">Очистить этот борт</button>
+    </div>
+    <label for="code">Код рисунка для меню BoatGP</label>
+    <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    <div class="bar">
+      <button id="export" type="button">Скопировать код</button>
+      <button id="import" type="button">Загрузить из кода</button>
+    </div>
+    <p id="status" role="status"></p>
+  </main>
+  <script>
+    const WIDTH = 24;
+    const HEIGHT = 6;
+    const SIDE_SIZE = WIDTH * HEIGHT;
+    const SYMBOLS = "0123456789ABCDEFG";
+    const COLORS = [
+      ["#141820", "Чёрный"], ["#3E4653", "Графитовый"], ["#A9AEB9", "Серый"], ["#FFFFFF", "Белый"],
+      ["#AA1E32", "Бордовый"], ["#F1464E", "Красный"], ["#FF7424", "Оранжевый"], ["#FFC52F", "Золотой"],
+      ["#F9EF75", "Жёлтый"], ["#30794B", "Зелёный"], ["#70D35A", "Салатовый"], ["#1BCBBF", "Бирюзовый"],
+      ["#438DE8", "Голубой"], ["#263EA7", "Синий"], ["#934ECF", "Фиолетовый"], ["#FF7EC7", "Розовый"]
+    ];
+    const canvas = document.getElementById("canvas");
+    const context = canvas.getContext("2d");
+    const palette = document.getElementById("palette");
+    const code = document.getElementById("code");
+    const status = document.getElementById("status");
+    const left = document.getElementById("left");
+    const right = document.getElementById("right");
+    const erase = document.getElementById("erase");
+    const undo = document.getElementById("undo");
+    const brushWidth = document.getElementById("width");
+    const history = [];
+    let pixels = new Uint8Array(2 * SIDE_SIZE);
+    let side = 0;
+    let color = 7;
+    let pointer = null;
+    let previous = null;
+
+    function redraw() {
+      context.clearRect(0, 0, WIDTH, HEIGHT);
+      const start = side * SIDE_SIZE;
+      for (let index = 0; index < SIDE_SIZE; index++) {
+        const value = pixels[start + index];
+        if (value !== 0) {
+          context.fillStyle = COLORS[value - 1][0];
+          context.fillRect(index % WIDTH, Math.floor(index / WIDTH), 1, 1);
+        }
+      }
+      undo.disabled = history.length === 0;
+    }
+
+    function chooseColor(value) {
+      color = value;
+      Array.from(palette.children).forEach((button, index) =>
+        button.setAttribute("aria-pressed", String(value === index + 1)));
+      erase.setAttribute("aria-pressed", String(value === 0));
+    }
+
+    COLORS.forEach(([hex, name], index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.title = name;
+      button.setAttribute("aria-label", name);
+      button.style.background = hex;
+      button.addEventListener("click", () => chooseColor(index + 1));
+      palette.append(button);
+    });
+
+    function selectSide(selected) {
+      side = selected;
+      left.setAttribute("aria-pressed", String(side === 0));
+      right.setAttribute("aria-pressed", String(side === 1));
+      redraw();
+    }
+
+    function snapshot() {
+      if (history.length === 40) history.shift();
+      history.push({ side, pixels: pixels.slice() });
+    }
+
+    function coordinates(event) {
+      const rect = canvas.getBoundingClientRect();
+      return [
+        Math.floor((event.clientX - rect.left) / rect.width * WIDTH),
+        Math.floor((event.clientY - rect.top) / rect.height * HEIGHT)
+      ];
+    }
+
+    function stamp(x, y) {
+      const size = Number(brushWidth.value);
+      const start = -Math.floor((size - 1) / 2);
+      for (let dy = start; dy < start + size; dy++) {
+        for (let dx = start; dx < start + size; dx++) {
+          const column = x + dx;
+          const row = y + dy;
+          if (column >= 0 && column < WIDTH && row >= 0 && row < HEIGHT) {
+            pixels[side * SIDE_SIZE + row * WIDTH + column] = color;
+          }
+        }
+      }
+    }
+
+    function drawTo(point) {
+      const [x, y] = point;
+      if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) {
+        previous = null;
+        return;
+      }
+      if (previous === null) {
+        stamp(x, y);
+      } else {
+        const [fromX, fromY] = previous;
+        const steps = Math.max(Math.abs(x - fromX), Math.abs(y - fromY), 1);
+        for (let step = 1; step <= steps; step++) {
+          stamp(Math.round(fromX + (x - fromX) * step / steps),
+                Math.round(fromY + (y - fromY) * step / steps));
+        }
+      }
+      previous = point;
+      redraw();
+    }
+
+    canvas.addEventListener("pointerdown", event => {
+      if (pointer !== null || event.button !== 0) return;
+      event.preventDefault();
+      pointer = event.pointerId;
+      canvas.setPointerCapture(pointer);
+      snapshot();
+      drawTo(coordinates(event));
+    });
+    canvas.addEventListener("pointermove", event => {
+      if (event.pointerId === pointer) drawTo(coordinates(event));
+    });
+    for (const eventName of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      canvas.addEventListener(eventName, event => {
+        if (event.pointerId !== pointer) return;
+        pointer = null;
+        previous = null;
+      });
+    }
+    left.addEventListener("click", () => selectSide(0));
+    right.addEventListener("click", () => selectSide(1));
+    erase.addEventListener("click", () => chooseColor(0));
+    undo.addEventListener("click", () => {
+      const saved = history.pop();
+      if (saved === undefined) return;
+      pixels = saved.pixels;
+      selectSide(saved.side);
+    });
+    document.getElementById("clear").addEventListener("click", () => {
+      snapshot();
+      pixels.fill(0, side * SIDE_SIZE, (side + 1) * SIDE_SIZE);
+      redraw();
+    });
+    document.getElementById("export").addEventListener("click", async () => {
+      code.value = "BG1-" + Array.from(pixels, pixel => SYMBOLS[pixel]).join("");
+      code.focus();
+      code.select();
+      try {
+        await navigator.clipboard.writeText(code.value);
+        status.textContent = "Код скопирован. Вставь его в карточку команды.";
+      } catch {
+        status.textContent = "Код выделен. Нажми Ctrl+C или скопируй выделенный текст через меню.";
+      }
+    });
+    document.getElementById("import").addEventListener("click", () => {
+      const value = code.value.trim();
+      if (!/^BG1-[0-9A-G]{288}$/.test(value)) {
+        status.textContent = "Код неполный или содержит недопустимые символы.";
+        return;
+      }
+      snapshot();
+      pixels = Uint8Array.from(value.slice(4), symbol => SYMBOLS.indexOf(symbol));
+      redraw();
+      status.textContent = "Рисунок загружен.";
+    });
+    chooseColor(color);
+    redraw();
+  </script>
+</body>
+</html>

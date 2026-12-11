@@ -1,5 +1,5 @@
 name: BoatGP
-version: '1.1.0'
+version: '1.2.0'
 main: io.github.arenapvp.boatgp.BoatGP
 api-version: '26.3'
 description: Команды, пилоты и лодки чемпионата BoatGP для ArenaPVP4354

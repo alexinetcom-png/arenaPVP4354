@@ -7,6 +7,7 @@ import io.papermc.paper.registry.data.dialog.DialogBase;
 import io.papermc.paper.registry.data.dialog.action.DialogAction;
 import io.papermc.paper.registry.data.dialog.body.DialogBody;
 import io.papermc.paper.registry.data.dialog.input.DialogInput;
+import io.papermc.paper.registry.data.dialog.input.TextDialogInput.MultilineOptions;
 import io.papermc.paper.registry.data.dialog.input.SingleOptionDialogInput.OptionEntry;
 import io.papermc.paper.registry.data.dialog.type.DialogType;
 import java.time.Duration;
@@ -115,6 +116,11 @@ final class BoatMenu implements Listener {
                     viewer -> memberForm(viewer, target, null, null, new MemberForm("", "pilot", "", ""), null)));
             buttons.add(button(Component.text("Изменить цвет"), true, viewer -> teamForm(viewer, target,
                     new TeamForm(target.id(), current.name(), current.color().asHexString(), ""), null)));
+            buttons.add(button(Component.text("Рисунок на лодке"), true, viewer -> {
+                Roster.Team latest = plugin.roster().teams().get(target.id());
+                String code = latest.livery() == null ? "" : latest.livery().code();
+                liveryForm(viewer, target, code, code, null);
+            }));
         }
         for (var entry : pageEntries(entries, page)) {
             Roster.Member member = entry.getValue();
@@ -129,6 +135,33 @@ final class BoatMenu implements Listener {
                 : Component.text("Состав команды · " + entries.size(), NamedTextColor.GRAY);
         show(player, Component.text(current.name(), current.color()), body(feedback, description), List.of(), buttons,
                 button(BACK, false, viewer -> teams(viewer, target.teamsPage(), null)));
+    }
+
+    private void liveryForm(Player player, TeamPage target, String original, String code, Component feedback) {
+        var input = DialogInput.text("livery", Component.text("Код рисунка"))
+                .initial(code).width(300).maxLength(Livery.CODE_LENGTH)
+                .multiline(MultilineOptions.create(8, 76)).build();
+        Component hint = Component.text("Раскрась борта в файле boatgp-editor.html и вставь сюда код. Чтобы снять рисунок, очисти поле и нажми «Сохранить».");
+        if (!plugin.liveryPackConfigured()) {
+            hint = hint.append(Component.newline()).append(Component.text(
+                    "Для показа рисунка укажи ссылку на ресурспак в config.yml.", NamedTextColor.YELLOW));
+        }
+        show(player, Component.text("Рисунок на лодке"), body(feedback, hint), List.of(input),
+                List.of(new Button(SAVE, true, (viewer, response) -> {
+                    String provided = response.getText("livery");
+                    if (provided == null) {
+                        liveryForm(viewer, target, original, code, BoatGP.Result.fail("Поле с кодом не получено.").message());
+                        return;
+                    }
+                    String updated = provided.strip();
+                    BoatGP.Result result = plugin.saveLivery(viewer, target.id(), original, updated);
+                    if (result.success()) {
+                        team(viewer, target, result.message());
+                    } else {
+                        String retry = updated.length() <= Livery.CODE_LENGTH ? updated : code;
+                        liveryForm(viewer, target, original, retry, result.message());
+                    }
+                })), button(BACK, false, viewer -> team(viewer, target, null)));
     }
 
     private void member(Player player, TeamPage target, UUID id, Component feedback) {

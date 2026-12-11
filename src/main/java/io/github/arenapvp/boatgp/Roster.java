@@ -20,7 +20,7 @@ record Roster(Map<String, Roster.Team> teams, Map<UUID, Roster.Member> members) 
     static final Pattern HEX = Pattern.compile("#[0-9a-fA-F]{6}");
     private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9_]{1,16}");
 
-    record Team(String name, TextColor color) {}
+    record Team(String name, TextColor color, Livery livery) {}
 
     record Member(String name, String team, String role, Integer number, Material boat) {
         boolean canDrive() {
@@ -63,7 +63,9 @@ record Roster(Map<String, Roster.Team> teams, Map<UUID, Roster.Member> members) 
             if (!TEAM_ID.matcher(id).matches() || name.isBlank() || !HEX.matcher(color).matches()) {
                 throw new InvalidConfigurationException("Некорректная команда " + id);
             }
-            roster.teams().put(id, new Team(name, TextColor.fromHexString(color)));
+            String paint = entry.getString("livery");
+            Livery livery = paint == null ? null : new Livery(paint);
+            roster.teams().put(id, new Team(name, TextColor.fromHexString(color), livery));
         }
 
         var memberSection = requireSection(yaml, "members");
@@ -114,6 +116,9 @@ record Roster(Map<String, Roster.Team> teams, Map<UUID, Roster.Member> members) 
             var entry = teamSection.createSection(id);
             entry.set("name", team.name());
             entry.set("color", team.color().asHexString());
+            if (team.livery() != null) {
+                entry.set("livery", team.livery().code());
+            }
         });
         var memberSection = yaml.createSection("members");
         members.forEach((id, member) -> {
