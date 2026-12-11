@@ -41,7 +41,6 @@ public final class BoatGP extends JavaPlugin implements TabExecutor {
     private Roster roster;
     private BoatLabels labels;
     private BoatMenu menu;
-    private BoatPaint paint;
 
     record Result(boolean success, Component message) {
         static Result ok(Component message) {
@@ -51,10 +50,6 @@ public final class BoatGP extends JavaPlugin implements TabExecutor {
         static Result fail(String message) {
             return new Result(false, Component.text(message, NamedTextColor.RED));
         }
-    }
-
-    boolean liveryPackConfigured() {
-        return paint.configured();
     }
 
     Roster roster() {
@@ -77,10 +72,7 @@ public final class BoatGP extends JavaPlugin implements TabExecutor {
         command.setTabCompleter(this);
         menu = new BoatMenu(this);
         getServer().getPluginManager().registerEvents(menu, this);
-        saveDefaultConfig();
-        paint = new BoatPaint(this);
-        getServer().getPluginManager().registerEvents(paint, this);
-        labels = new BoatLabels(paint);
+        labels = new BoatLabels();
         getServer().getScheduler().runTaskTimer(this, () -> labels.update(roster), 1L, 1L);
     }
 
@@ -91,9 +83,6 @@ public final class BoatGP extends JavaPlugin implements TabExecutor {
         }
         if (labels != null) {
             labels.clear();
-        }
-        if (paint != null) {
-            paint.clear();
         }
     }
 
@@ -135,32 +124,6 @@ public final class BoatGP extends JavaPlugin implements TabExecutor {
         };
     }
 
-    Result saveLivery(Player sender, String id, String previousCode, String code) {
-        if (!sender.hasPermission(ADMIN)) {
-            return Result.fail("Для изменения рисунка нужно право " + ADMIN + ".");
-        }
-        Roster.Team team = roster.teams().get(id);
-        if (team == null) {
-            return Result.fail("Команда не найдена.");
-        }
-        String existing = team.livery() == null ? "" : team.livery().code();
-        if (!existing.equals(previousCode)) {
-            return Result.fail("Рисунок изменился. Открой форму ещё раз.");
-        }
-        Livery livery;
-        try {
-            livery = code.isBlank() ? null : new Livery(code);
-        } catch (IllegalArgumentException ex) {
-            return Result.fail("Код не подходит. Скопируй полный код из редактора.");
-        }
-        if (livery != null && !livery.hasPaint(0) && !livery.hasPaint(1)) {
-            livery = null;
-        }
-        Roster next = roster.copy();
-        next.teams().put(id, new Roster.Team(team.name(), team.color(), livery));
-        return commit(next, Component.text(livery == null ? "Рисунок снят." : "Рисунок сохранён."));
-    }
-
     private Result create(String[] args) {
         if (args.length < 4) {
             return Result.fail("/boatgp create <id> <цвет> <название>");
@@ -181,7 +144,7 @@ public final class BoatGP extends JavaPlugin implements TabExecutor {
             return Result.fail("Название команды должно содержать от 1 до 64 символов.");
         }
         Roster next = roster.copy();
-        next.teams().put(id, new Roster.Team(name, color, null));
+        next.teams().put(id, new Roster.Team(name, color));
         return commit(next, Component.text("Создана команда ").append(Component.text(name, color)));
     }
 
@@ -199,7 +162,7 @@ public final class BoatGP extends JavaPlugin implements TabExecutor {
             return Result.fail("Укажи цвет Minecraft (например, blue) или HEX (например, #307DFF).");
         }
         Roster next = roster.copy();
-        next.teams().put(id, new Roster.Team(team.name(), color, team.livery()));
+        next.teams().put(id, new Roster.Team(team.name(), color));
         return commit(next, Component.text("Цвет команды обновлён. ").append(Component.text(team.name(), color)));
     }
 

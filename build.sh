@@ -24,18 +24,12 @@ download "https://fill-data.papermc.io/v1/objects/$sha/paper-26.3-273.jar" "$bui
 printf '%s  %s\n' "$sha" "$build/paper.jar" | sha256sum --check
 download https://repo.maven.apache.org/maven2/org/jetbrains/annotations/26.0.2/annotations-26.0.2.jar "$build/annotations.jar"
 download https://repo.maven.apache.org/maven2/com/google/guava/guava/33.5.0-jre/guava-33.5.0-jre.jar "$build/guava.jar"
-download https://repo.maven.apache.org/maven2/org/joml/joml/1.10.9/joml-1.10.9.jar "$build/joml.jar"
 
 unzip -oq "$build/paper.jar" 'META-INF/libraries/*.jar' -d "$build"
 classpath="$(find "$build/META-INF/libraries" -name '*.jar' -print | paste -sd:)"
 "${java_bin}javac" --release 25 -encoding UTF-8 \
-    -cp "$classpath:$build/annotations.jar:$build/guava.jar:$build/joml.jar" \
+    -cp "$classpath:$build/annotations.jar:$build/guava.jar" \
     -d "$build/classes" src/main/java/io/github/arenapvp/boatgp/*.java
-pack=BoatGP-1.2.0-resource-pack.zip
-(
-    cd resource-pack
-    "${java_bin}jar" --create --no-manifest --date=2026-01-01T00:00:00Z --file "$build/$pack" pack.mcmeta assets
-)
-"${java_bin}jar" --create --file "$build/BoatGP-1.2.0.jar" \
-    -C "$build/classes" . -C src/main/resources . -C "$build" "$pack"
-printf '%s\n' "$build/BoatGP-1.2.0.jar" "$build/$pack"
+"${java_bin}jar" --create --file "$build/BoatGP-1.1.0.jar" \
+    -C "$build/classes" . -C src/main/resources plugin.yml
+printf '%s\n' "$build/BoatGP-1.1.0.jar"
