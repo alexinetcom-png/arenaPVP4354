@@ -21,10 +21,10 @@
 
 ## Настройка из консоли
 
-Команды доступны как оператору в игре, так и через консоль. В консоли команды пишутся без начального `/`. Пример для MC Corporation.
+Команды доступны как оператору в игре, так и через консоль. В консоли команды пишутся без начального `/`. Пример настройки команды McLaren BoatGP Team.
 
 ```text
-/boatgp create mc #307DFF MC Corporation
+/boatgp create mc #307DFF McLaren BoatGP Team
 /boatgp member mc Cat_Bacic pilot 1
 /boatgp member mc pranychek20 pilot 2
 /boatgp member mc bacic_324 reserve
