@@ -1,0 +1,18 @@
+name: ArenaCCTV
+version: '1.0.0'
+main: io.github.arenapvp.cctv.ArenaCCTV
+api-version: '26.3'
+description: Именованные поворотные камеры для ArenaPVP4354
+commands:
+  cctv:
+    description: Открыть меню камер
+    usage: /cctv [install|exit]
+permissions:
+  arenacctv.view:
+    description: Смотреть камеры, открытые для охраны
+    default: op
+  arenacctv.admin:
+    description: Установка, удаление и настройка камер
+    default: op
+    children:
+      arenacctv.view: true

@@ -1,0 +1,3 @@
+# Прямой HTTPS-адрес ZIP из релиза. Пустая строка отключает отправку ресурспака.
+# Камеры остаются видны в виде модели из стандартных блоков.
+resource-pack-url: 'https://raw.githubusercontent.com/alexinetcom-png/arenaPVP4354/arena-cctv-downloads/ArenaCCTV-1.0.0-pack.zip'
