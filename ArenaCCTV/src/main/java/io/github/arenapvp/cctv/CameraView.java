@@ -156,7 +156,11 @@ final class CameraView implements Listener {
                         }
                         Pose currentPose = pose(current);
                         scene.rotate(currentPose.yaw(current), currentPose.tilt());
-                        scene.start();
+                        if (!scene.start()) {
+                            exit(player, false);
+                            ArenaCCTV.error(player, "Не удалось переключить экран на камеру.");
+                            return;
+                        }
                         player.sendActionBar(net.kyori.adventure.text.Component.text(
                                 "Камера «" + camera.name() + "»   WASD — поворот   Shift — выход"));
                         refresh(current);

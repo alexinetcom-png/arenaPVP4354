@@ -14,6 +14,7 @@ import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
+import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRotateHeadPacket;
@@ -25,6 +26,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.Location;
 import org.bukkit.craftbukkit.CraftWorld;
@@ -50,6 +52,7 @@ final class RemoteScene {
     private final ServerLevel level;
     private final Display.BlockDisplay eye;
     private final ChunkPos center;
+    private final CameraInputGate inputGate;
     private final int sendDistance;
     private final Set<ChunkPos> sent = new LinkedHashSet<>();
     private final Queue<ChunkPos> pending = new ArrayDeque<>();
@@ -66,6 +69,7 @@ final class RemoteScene {
                 location.getYaw(), location.getPitch());
         center = new ChunkPos(location.getBlockX() >> 4, location.getBlockZ() >> 4);
         sendDistance = viewer.getSendViewDistance();
+        inputGate = new CameraInputGate(handle, eye.getId());
     }
 
     List<ChunkPos> positions() {
@@ -81,9 +85,12 @@ final class RemoteScene {
         return open;
     }
 
-    void start() {
-        if (open || level.getChunkIfLoaded(center.x(), center.z()) == null) {
-            return;
+    boolean start() {
+        if (open) {
+            return true;
+        }
+        if (level.getChunkIfLoaded(center.x(), center.z()) == null || !inputGate.attach()) {
+            return false;
         }
         sendCenter(center);
         sendChunk(center);
@@ -91,7 +98,11 @@ final class RemoteScene {
         handle.connection.send(new ClientboundAddEntityPacket(eye.getId(), eye.getUUID(),
                 eye.getX(), eye.getY(), eye.getZ(), eye.getXRot(), eye.getYRot(),
                 eye.getType(), 0, Vec3.ZERO, eye.getYHeadRot()));
+        // The vanilla renderer hides the hand using the client's displayed mode.
+        // Leave the actual player and their server-side game mode alone.
+        showClientMode(GameType.SPECTATOR);
         handle.connection.send(new ClientboundSetCameraPacket(eye));
+        return true;
     }
 
     void rotate(float yaw, float pitch) {
@@ -205,10 +216,18 @@ final class RemoteScene {
     }
 
     void close() {
-        if (!open || !viewer.isOnline() || handle.level() != level) {
+        if (!open || !viewer.isOnline()) {
+            inputGate.detach();
+            return;
+        }
+        if (handle.level() != level) {
+            inputGate.detach();
+            open = false;
             return;
         }
         handle.connection.send(new ClientboundSetCameraPacket(handle));
+        showClientMode(handle.gameMode.getGameModeForPlayer());
+        handle.onUpdateAbilities();
         handle.connection.send(new ClientboundRemoveEntitiesPacket(eye.getId()));
         for (int id : Set.copyOf(projected.keySet())) {
             removeProjected(id);
@@ -236,6 +255,11 @@ final class RemoteScene {
             }
         }
         open = false;
+        inputGate.detachAfterRestore(handle);
+    }
+
+    private void showClientMode(GameType mode) {
+        handle.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.CHANGE_GAME_MODE, mode.getId()));
     }
 
     private void sendCenter(ChunkPos location) {

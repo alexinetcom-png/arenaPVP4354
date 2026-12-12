@@ -42,6 +42,6 @@ pack=ArenaCCTV-1.0.0-pack.zip
     "${java_bin}jar" --create --no-manifest --date=2026-01-01T00:00:00Z --file "$build/$pack" pack.mcmeta assets
 )
 printf 'Manifest-Version: 1.0\npaperweight-mappings-namespace: mojang\n\n' > "$build/manifest.mf"
-"${java_bin}jar" --create --manifest "$build/manifest.mf" --file "$build/ArenaCCTV-1.1.0.jar" \
+"${java_bin}jar" --create --manifest "$build/manifest.mf" --file "$build/ArenaCCTV-1.1.1.jar" \
     -C "$build/classes" . -C src/main/resources . -C "$build" "$pack"
-printf '%s\n' "$build/ArenaCCTV-1.1.0.jar" "$build/$pack"
+printf '%s\n' "$build/ArenaCCTV-1.1.1.jar" "$build/$pack"
