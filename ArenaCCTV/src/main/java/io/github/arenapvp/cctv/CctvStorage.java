@@ -13,19 +13,12 @@ import org.bukkit.Location;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.entity.Player;
 
 final class CctvStorage {
     private final Path folder;
 
     record ReturnPoint(UUID world, double x, double y, double z, float yaw, float pitch,
                        GameMode mode, boolean allowFlight, boolean flying) {
-        static ReturnPoint capture(Player player) {
-            Location location = player.getLocation();
-            return new ReturnPoint(player.getWorld().getUID(), location.getX(), location.getY(), location.getZ(),
-                    location.getYaw(), location.getPitch(), player.getGameMode(), player.getAllowFlight(), player.isFlying());
-        }
-
         Location location() {
             var target = Bukkit.getWorld(world);
             return target == null ? null : new Location(target, x, y, z, yaw, pitch);
@@ -92,20 +85,6 @@ final class CctvStorage {
         return new ReturnPoint(UUID.fromString(required(yaml, "world")), yaml.getDouble("x"), yaml.getDouble("y"),
                 yaml.getDouble("z"), (float) yaml.getDouble("yaw"), (float) yaml.getDouble("pitch"),
                 GameMode.valueOf(required(yaml, "mode")), yaml.getBoolean("allow-flight"), yaml.getBoolean("flying"));
-    }
-
-    void saveReturn(UUID player, ReturnPoint point) throws IOException {
-        var yaml = new YamlConfiguration();
-        yaml.set("world", point.world().toString());
-        yaml.set("x", point.x());
-        yaml.set("y", point.y());
-        yaml.set("z", point.z());
-        yaml.set("yaw", point.yaw());
-        yaml.set("pitch", point.pitch());
-        yaml.set("mode", point.mode().name());
-        yaml.set("allow-flight", point.allowFlight());
-        yaml.set("flying", point.flying());
-        write(path(player), yaml);
     }
 
     void clearReturn(UUID player) throws IOException {

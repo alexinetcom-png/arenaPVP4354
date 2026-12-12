@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Level;
+import net.minecraft.world.level.ChunkPos;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -19,8 +20,15 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.player.PlayerInputEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -30,15 +38,13 @@ final class CameraView implements Listener {
     private static final float SPEED = 2.5f;
     private static final float PAN_LIMIT = 85;
     private static final float TILT_LIMIT = 70;
-    private static final double EYE_DISTANCE = 1.14;
+    private static final int MAX_VIEWERS = 8;
+    static final double EYE_DISTANCE = 1.14;
 
-    private record ChunkKey(World world, int x, int z) {
-        static ChunkKey at(Location location) {
-            return new ChunkKey(location.getWorld(), location.getBlockX() >> 4, location.getBlockZ() >> 4);
-        }
-    }
+    private record ChunkKey(World world, ChunkPos position) {}
 
-    private record Viewer(String id, CctvStorage.ReturnPoint origin, Set<ChunkKey> tickets) {}
+    private record Viewer(String id, RemoteScene scene, Set<ChunkKey> tickets, int startedAt) {}
+
     private record Pose(float pan, float tilt) {
         float yaw(Camera camera) {
             return Location.normalizeYaw(camera.face().yaw + pan);
@@ -51,7 +57,6 @@ final class CameraView implements Listener {
     private final Map<UUID, Viewer> watching = new LinkedHashMap<>();
     private final Map<String, Pose> poses = new HashMap<>();
     private final Map<ChunkKey, Integer> tickets = new HashMap<>();
-    private final Set<UUID> internal = new HashSet<>();
     private int tick;
 
     CameraView(ArenaCCTV plugin, CctvStorage storage, CameraModels models) {
@@ -69,137 +74,124 @@ final class CameraView implements Listener {
             ArenaCCTV.error(player, "У тебя нет доступа к этой камере.");
             return;
         }
-        if (isWatching(player) || player.isInsideVehicle() || player.isDead() || player.getSpectatorTarget() != null) {
-            ArenaCCTV.error(player, "Сначала выйди из текущего просмотра или транспорта.");
+        if (isWatching(player) || player.isInsideVehicle() || player.isDead() || player.isSleeping()
+                || player.isGliding() || player.getGameMode() == GameMode.SPECTATOR) {
+            ArenaCCTV.error(player, "Открой камеру, когда стоишь на месте вне транспорта и режима наблюдателя.");
+            return;
+        }
+        if (watching.size() >= MAX_VIEWERS) {
+            ArenaCCTV.error(player, "Все места просмотра заняты. Попробуй чуть позже.");
+            return;
+        }
+
+        World world = camera.world();
+        if (world == null || !world.equals(player.getWorld())) {
+            ArenaCCTV.error(player, "Эту камеру можно смотреть, находясь в том же мире.");
             return;
         }
 
         UUID id = player.getUniqueId();
-        World world = camera.world();
-        if (world == null) {
-            ArenaCCTV.error(player, "Мир камеры недоступен.");
-            return;
-        }
-
-        var origin = CctvStorage.ReturnPoint.capture(player);
-        Set<ChunkKey> reserved = new HashSet<>();
-        reserved.add(ChunkKey.at(camera.offset(world, 0)));
-        reserved.add(ChunkKey.at(camera.offset(world, EYE_DISTANCE)));
-        reserved.forEach(this::acquire);
-        if (!supported(camera, world) || !camera.offset(world, EYE_DISTANCE).getBlock().isPassable()) {
-            reserved.forEach(this::release);
-            ArenaCCTV.error(player, "Камера недоступна. Проверь стену и место перед объективом.");
+        if (recoverLegacy(player, false)) {
+            ArenaCCTV.tell(player, "Точка возврата восстановлена. Открой камеру ещё раз.");
             return;
         }
         try {
             if (storage.returnPoint(id) != null) {
-                reserved.forEach(this::release);
                 ArenaCCTV.error(player, "Сначала восстанови прошлую точку через /cctv exit.");
                 return;
             }
-            storage.saveReturn(id, origin);
         } catch (IOException | InvalidConfigurationException | IllegalArgumentException error) {
-            reserved.forEach(this::release);
-            plugin.getLogger().log(Level.WARNING, "Не удалось записать точку возврата игрока " + id, error);
-            ArenaCCTV.error(player, "Просмотр недоступен. Не удалось сохранить точку возврата.");
+            ArenaCCTV.error(player, "Прошлая точка возврата не читается. Обратись к администратору.");
             return;
         }
 
-        var session = new Viewer(camera.id(), origin, Set.copyOf(reserved));
+        Pose pose = pose(camera);
+        Location location = camera.offset(world, EYE_DISTANCE);
+        location.setYaw(pose.yaw(camera));
+        location.setPitch(pose.tilt());
+        var scene = new RemoteScene(player, location);
+        var session = new Viewer(camera.id(), scene, new HashSet<>(), tick);
         watching.put(id, session);
-        boolean entered;
-        try {
-            internal.add(id);
-            player.setGameMode(GameMode.SPECTATOR);
-            entered = player.getGameMode() == GameMode.SPECTATOR
-                    && player.teleport(viewLocation(player, camera));
-        } finally {
-            internal.remove(id);
+        ArenaCCTV.tell(player, "Подключаем камеру «" + camera.name() + "».");
+
+        var support = new ChunkPos(camera.x() >> 4, camera.z() >> 4);
+        var center = new ChunkPos(location.getBlockX() >> 4, location.getBlockZ() >> 4);
+        var mount = camera.offset(world, .71);
+        var mountChunk = new ChunkPos(mount.getBlockX() >> 4, mount.getBlockZ() >> 4);
+        Set<ChunkPos> requested = new java.util.LinkedHashSet<>(scene.positions());
+        requested.add(support);
+        requested.add(mountChunk);
+        for (ChunkPos position : requested) {
+            world.getChunkAtAsync(position.x(), position.z(), false).whenComplete((chunk, error) -> {
+                if (!plugin.isEnabled()) {
+                    return;
+                }
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (watching.get(id) != session) {
+                        return;
+                    }
+                    Camera current = plugin.cameras().get(camera.id());
+                    if (current == null || !plugin.canView(player, current) || !scene.matchesWorldAndRadius()) {
+                        exit(player, false);
+                        return;
+                    }
+                    if (chunk == null || error != null) {
+                        if (position.equals(center) || position.equals(support) || position.equals(mountChunk)) {
+                            exit(player, false);
+                            ArenaCCTV.error(player, "Не удалось загрузить место установки камеры.");
+                        }
+                        return;
+                    }
+                    var key = new ChunkKey(world, position);
+                    acquire(key);
+                    session.tickets().add(key);
+                    scene.ready(position);
+                    if (!scene.started() && session.tickets().contains(new ChunkKey(world, center))
+                            && session.tickets().contains(new ChunkKey(world, support))
+                            && session.tickets().contains(new ChunkKey(world, mountChunk))) {
+                        if (!supported(current, world) || !location.getBlock().isPassable()) {
+                            exit(player, false);
+                            ArenaCCTV.error(player, "Камера недоступна. Проверь стену и место перед объективом.");
+                            return;
+                        }
+                        Pose currentPose = pose(current);
+                        scene.rotate(currentPose.yaw(current), currentPose.tilt());
+                        scene.start();
+                        player.sendActionBar(net.kyori.adventure.text.Component.text(
+                                "Камера «" + camera.name() + "»   WASD — поворот   Shift — выход"));
+                        refresh(current);
+                    }
+                });
+            });
         }
-        if (!entered) {
-            exit(player, false);
-            ArenaCCTV.error(player, "Сервер отклонил переключение на камеру.");
-            return;
-        }
-        ArenaCCTV.tell(player, "Камера «" + camera.name() + "». WASD — поворот, Shift — выход.");
-        refresh(camera);
     }
 
     void exit(Player player, boolean notify) {
-        UUID id = player.getUniqueId();
-        Viewer active = watching.get(id);
-        CctvStorage.ReturnPoint origin;
-        try {
-            origin = active == null ? storage.returnPoint(id) : active.origin();
-        } catch (IOException | InvalidConfigurationException | IllegalArgumentException error) {
-            plugin.getLogger().log(Level.WARNING, "Не удалось прочитать точку возврата игрока " + id, error);
-            if (notify) {
-                ArenaCCTV.error(player, "Точка возврата не читается. Сообщи администратору.");
-            }
-            return;
-        }
-        if (origin == null) {
-            if (notify) {
+        Viewer active = watching.remove(player.getUniqueId());
+        if (active == null) {
+            if (!recoverLegacy(player, notify) && notify) {
                 ArenaCCTV.error(player, "Ты сейчас не смотришь камеру.");
             }
             return;
         }
-        if (!restore(player, origin)) {
-            if (notify) {
-                ArenaCCTV.error(player, "Сервер отклонил возврат. Попробуй /cctv exit ещё раз.");
-            }
-            return;
-        }
-        detach(id);
-        player.saveData();
-        try {
-            storage.clearReturn(id);
-        } catch (IOException error) {
-            plugin.getLogger().log(Level.WARNING, "Не удалось закрыть запись о просмотре игрока " + id, error);
-        }
+        closeScene(active);
         if (notify) {
             ArenaCCTV.tell(player, "Просмотр завершён.");
         }
     }
 
-    private boolean restore(Player player, CctvStorage.ReturnPoint origin) {
-        UUID id = player.getUniqueId();
-        Location target = origin.location();
-        if (target == null) {
-            target = Bukkit.getWorlds().getFirst().getSpawnLocation();
-        }
+    private void closeScene(Viewer session) {
         try {
-            internal.add(id);
-            if (!samePosition(player.getLocation(), target) && !player.teleport(target)) {
-                return false;
-            }
-            player.setGameMode(origin.mode());
-            if (player.getGameMode() != origin.mode()) {
-                return false;
-            }
-            player.setAllowFlight(origin.allowFlight());
-            if (origin.allowFlight()) {
-                player.setFlying(origin.flying());
-            }
-            player.setFallDistance(0);
-            player.setRotation(target.getYaw(), target.getPitch());
-            return true;
+            session.scene().close();
         } finally {
-            internal.remove(id);
-        }
-    }
-
-    private void detach(UUID id) {
-        Viewer active = watching.remove(id);
-        if (active != null) {
-            active.tickets().forEach(this::release);
+            session.tickets().forEach(this::release);
         }
     }
 
     private void acquire(ChunkKey key) {
         int count = tickets.getOrDefault(key, 0);
         if (count == 0) {
-            key.world().addPluginChunkTicket(key.x(), key.z(), plugin);
+            key.world().addPluginChunkTicket(key.position().x(), key.position().z(), plugin);
         }
         tickets.put(key, count + 1);
     }
@@ -207,7 +199,7 @@ final class CameraView implements Listener {
     private void release(ChunkKey key) {
         int count = tickets.getOrDefault(key, 0);
         if (count <= 1) {
-            key.world().removePluginChunkTicket(key.x(), key.z(), plugin);
+            key.world().removePluginChunkTicket(key.position().x(), key.position().z(), plugin);
             tickets.remove(key);
         } else {
             tickets.put(key, count - 1);
@@ -224,20 +216,18 @@ final class CameraView implements Listener {
         }
         var controlled = new HashSet<String>();
         var next = new HashMap<String, Pose>();
-        var departing = new ArrayList<Player>();
+        var departing = new ArrayList<UUID>();
         for (var entry : watching.entrySet()) {
             Player player = Bukkit.getPlayer(entry.getKey());
-            if (player == null) {
+            Viewer active = entry.getValue();
+            Camera camera = plugin.cameras().get(active.id());
+            if (player == null || camera == null || !plugin.canView(player, camera)
+                    || !active.scene().matchesWorldAndRadius()
+                    || (active.scene().started() ? !supported(camera, camera.world()) : tick - active.startedAt() > 200)) {
+                departing.add(entry.getKey());
                 continue;
             }
-            Camera camera = plugin.cameras().get(entry.getValue().id());
-            if (camera == null || !plugin.canView(player, camera) || !supported(camera, camera.world())) {
-                if (tick % 20 == 0) {
-                    departing.add(player);
-                }
-                continue;
-            }
-            if (!controlled.add(camera.id())) {
+            if (!active.scene().started() || !controlled.add(camera.id())) {
                 continue;
             }
             var input = player.getCurrentInput();
@@ -252,15 +242,22 @@ final class CameraView implements Listener {
                 models.rotate(camera.id(), rotated.yaw(camera), rotated.tilt());
             }
         }
-        for (var entry : watching.entrySet()) {
-            Player player = Bukkit.getPlayer(entry.getKey());
-            Camera camera = plugin.cameras().get(entry.getValue().id());
-            if (player != null && camera != null && next.containsKey(camera.id())) {
-                Pose pose = next.get(camera.id());
-                player.setRotation(pose.yaw(camera), pose.tilt());
+        for (UUID id : departing) {
+            Viewer active = watching.remove(id);
+            closeScene(active);
+            Player player = Bukkit.getPlayer(id);
+            if (player != null) {
+                ArenaCCTV.error(player, "Связь с камерой закрыта.");
             }
         }
-        departing.forEach(player -> exit(player, false));
+        for (Viewer active : watching.values()) {
+            Camera camera = plugin.cameras().get(active.id());
+            Pose pose = next.get(active.id());
+            if (pose != null) {
+                active.scene().rotate(pose.yaw(camera), pose.tilt());
+            }
+            active.scene().tick(tick);
+        }
     }
 
     void refresh(Camera camera) {
@@ -272,14 +269,6 @@ final class CameraView implements Listener {
         return poses.getOrDefault(camera.id(), new Pose(0, 0));
     }
 
-    private Location viewLocation(Player player, Camera camera) {
-        Pose pose = pose(camera);
-        Location location = camera.offset(camera.world(), EYE_DISTANCE).subtract(0, player.getEyeHeight(), 0);
-        location.setYaw(pose.yaw(camera));
-        location.setPitch(pose.tilt());
-        return location;
-    }
-
     static boolean supported(Camera camera, World world) {
         if (world == null || !world.isChunkLoaded(camera.x() >> 4, camera.z() >> 4)) {
             return false;
@@ -289,50 +278,24 @@ final class CameraView implements Listener {
                 && world.getBlockAt(camera.x(), camera.y(), camera.z()).getType().isSolid();
     }
 
-    private static boolean samePosition(Location actual, Location target) {
-        return actual != null && target != null && actual.getWorld().equals(target.getWorld())
-                && actual.distanceSquared(target) < 0.000025;
-    }
-
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onMove(PlayerMoveEvent event) {
-        Player player = event.getPlayer();
-        Viewer session = watching.get(player.getUniqueId());
-        if (session == null || internal.contains(player.getUniqueId())) {
-            return;
-        }
-        Camera camera = plugin.cameras().get(session.id());
-        if (camera == null || camera.world() == null) {
+        if (isWatching(event.getPlayer()) && event.hasChangedPosition()) {
             event.setCancelled(true);
-            return;
-        }
-        Location expected = viewLocation(player, camera);
-        Location to = event.getTo();
-        if (to == null || !samePosition(to, expected)
-                || Math.abs(Location.normalizeYaw(to.getYaw() - expected.getYaw())) > .5f
-                || Math.abs(to.getPitch() - expected.getPitch()) > .5f) {
-            event.setTo(expected);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onTeleport(PlayerTeleportEvent event) {
-        Player player = event.getPlayer();
-        Viewer session = watching.get(player.getUniqueId());
-        if (session == null || internal.contains(player.getUniqueId())) {
-            return;
-        }
-        Camera camera = plugin.cameras().get(session.id());
-        if (event.getCause() != PlayerTeleportEvent.TeleportCause.PLUGIN || camera == null
-                || camera.world() == null || !samePosition(event.getTo(), viewLocation(player, camera))) {
-            event.setCancelled(true);
+        if (isWatching(event.getPlayer())) {
+            exit(event.getPlayer(), false);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onMode(PlayerGameModeChangeEvent event) {
-        if (isWatching(event.getPlayer()) && !internal.contains(event.getPlayer().getUniqueId())) {
-            event.setCancelled(true);
+        if (isWatching(event.getPlayer())) {
+            exit(event.getPlayer(), false);
         }
     }
 
@@ -343,15 +306,73 @@ final class CameraView implements Listener {
         }
     }
 
+    @EventHandler(ignoreCancelled = true)
+    public void onInteract(PlayerInteractEvent event) {
+        if (isWatching(event.getPlayer())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onInteractEntity(PlayerInteractEntityEvent event) {
+        if (isWatching(event.getPlayer())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onBreak(BlockBreakEvent event) {
+        if (isWatching(event.getPlayer())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onPlace(BlockPlaceEvent event) {
+        if (isWatching(event.getPlayer())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onAttack(EntityDamageByEntityEvent event) {
+        if (event.getDamager() instanceof Player player && isWatching(player)) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onDamage(EntityDamageEvent event) {
+        if (event.getEntity() instanceof Player player && isWatching(player)) {
+            exit(player, false);
+        }
+    }
+
+    @EventHandler
+    public void onDeath(PlayerDeathEvent event) {
+        if (isWatching(event.getEntity())) {
+            exit(event.getEntity(), false);
+        }
+    }
+
     @EventHandler
     public void onInput(PlayerInputEvent event) {
         Player player = event.getPlayer();
         if (event.getInput().isSneak() && isWatching(player)) {
+            Viewer current = watching.get(player.getUniqueId());
             Bukkit.getScheduler().runTask(plugin, () -> {
-                if (isWatching(player)) {
+                if (watching.get(player.getUniqueId()) == current) {
                     exit(player, true);
                 }
             });
+        }
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        Viewer session = watching.remove(event.getPlayer().getUniqueId());
+        if (session != null) {
+            session.tickets().forEach(this::release);
         }
     }
 
@@ -363,17 +384,42 @@ final class CameraView implements Listener {
     void recover(Player player) {
         Bukkit.getScheduler().runTask(plugin, () -> {
             if (player.isOnline() && !isWatching(player)) {
-                exit(player, false);
+                recoverLegacy(player, false);
             }
         });
     }
 
-    @EventHandler
-    public void onQuit(PlayerQuitEvent event) {
-        Player player = event.getPlayer();
-        if (isWatching(player)) {
-            exit(player, false);
-            detach(player.getUniqueId());
+    private boolean recoverLegacy(Player player, boolean notify) {
+        UUID id = player.getUniqueId();
+        try {
+            CctvStorage.ReturnPoint origin = storage.returnPoint(id);
+            if (origin == null) {
+                return false;
+            }
+            Location target = origin.location();
+            if (target == null) {
+                target = player.getWorld().getSpawnLocation();
+            }
+            if (!player.teleport(target)) {
+                if (notify) {
+                    ArenaCCTV.error(player, "Сервер отклонил возврат из прошлой версии.");
+                }
+                return false;
+            }
+            player.setGameMode(origin.mode());
+            if (player.getGameMode() != origin.mode()) {
+                return false;
+            }
+            player.setAllowFlight(origin.allowFlight());
+            if (origin.allowFlight()) {
+                player.setFlying(origin.flying());
+            }
+            player.saveData();
+            storage.clearReturn(id);
+            return true;
+        } catch (IOException | InvalidConfigurationException | IllegalArgumentException error) {
+            plugin.getLogger().log(Level.WARNING, "Не удалось восстановить старую точку возврата игрока " + id, error);
+            return false;
         }
     }
 
@@ -381,22 +427,16 @@ final class CameraView implements Listener {
         var viewers = watching.entrySet().stream()
                 .filter(entry -> entry.getValue().id().equals(cameraId)).map(Map.Entry::getKey).toList();
         for (UUID id : viewers) {
-            Player player = Bukkit.getPlayer(id);
-            if (player != null) {
-                exit(player, true);
-            }
+            closeScene(watching.remove(id));
         }
         poses.remove(cameraId);
         models.remove(cameraId);
     }
 
     void close() {
-        for (UUID id : Set.copyOf(watching.keySet())) {
-            Player player = Bukkit.getPlayer(id);
-            if (player != null) {
-                exit(player, false);
-            }
-            detach(id);
+        for (Viewer active : watching.values()) {
+            closeScene(active);
         }
+        watching.clear();
     }
 }
