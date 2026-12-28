@@ -1,17 +1,14 @@
 package ru.arenapvp.pvo;
 
 import java.util.ArrayList;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import com.destroystokyo.paper.event.player.PlayerUseUnknownEntityEvent;
-import io.papermc.paper.event.player.PlayerArmSwingEvent;
-import io.papermc.paper.event.player.PrePlayerAttackEntityEvent;
-import org.bukkit.event.block.BlockBreakEvent;
+import io.papermc.paper.connection.PlayerGameConnection;
+import io.papermc.paper.event.player.PlayerCustomClickEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
-import org.bukkit.event.player.PlayerInteractEntityEvent;
-import org.bukkit.event.player.PlayerSwapHandItemsEvent;
+import org.bukkit.event.player.PlayerResourcePackStatusEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
-import org.bukkit.event.player.PlayerToggleSneakEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -55,19 +52,14 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
     final Flights flights = new Flights(this);
     Settings settings;
     private long clock;
-    private final Map<UUID,Monitor> panels=new HashMap<>();
-    private ExecutorService paintQueue;
-    private MapLink link;
+    private final Map<UUID,ConsoleMenu> menus = new HashMap<>();
+    private final Set<UUID> hd = new HashSet<>(), offered = new HashSet<>();
+    private record Pending(Station station,long requested) {}
+    private final Map<UUID,Pending> requesting = new HashMap<>();
 
     @Override public void onEnable() {
         saveDefaultConfig();
-        paintQueue=Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("ArenaPVO-render").factory());
-        try {
-            link=new MapLink();
-            getLogger().info("Графический радар 768×512 готов.");
-        } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
-            getLogger().log(Level.WARNING,"Не удалось подключить карты Paper. Доступно резервное меню.",e);
-        }
+        getLogger().info("ПВО • радар в меню Minecraft, управление курсором.");
         settings = Settings.read(getConfig());
         flights.bind();
         Bukkit.getPluginManager().registerEvents(this,this);
@@ -77,8 +69,9 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
     @Override public void onDisable() {
         for (Radar r : List.copyOf(screens.values())) close(r);
         screens.clear();
-        for(Monitor m:List.copyOf(panels.values())) dismiss(m,true);
-        if(paintQueue!=null)paintQueue.shutdownNow();
+        closeMenus();
+        hd.clear();
+        offered.clear();
         for (Interceptor shot : active.values()) shot.remove();
         active.clear();
         magazines.clear();
@@ -98,6 +91,8 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
     void note(Player p, String message, NamedTextColor color) {
         p.sendActionBar(PREFIX.append(Component.text(message,color)));
         send(p,message,color);
+        ConsoleMenu menu = menus.get(p.getUniqueId());
+        if (menu != null) menu.feedback(message,color,clock);
     }
 
     private boolean allowed(Player p) {
@@ -145,16 +140,38 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
         if(p.isInsideVehicle()) { send(p,"Сначала выйди из транспорта.",YELLOW); return; }
         if (!allowed(p)) { send(p,"Для радара нужно право " + USE + " и игровой режим вне наблюдения.",RED); return; }
         if (!station.nearby(p.getLocation())) return;
-        Panel board=Panel.choose(p.getEyeLocation());
-        if (link==null || board==null) {
-            send(p,link==null?"Графический радар недоступен. Открываю список.":"Рядом мало места для экрана. Открываю список.",YELLOW);
-            openList(p,station);
-            return;
+        UUID id=p.getUniqueId();
+        if(requesting.containsKey(id))return;
+        if(packAllowed() && getConfig().getBoolean("offer-hd",true) && !hd.contains(id) && !offered.contains(id))
+            requestHD(p,station);
+        else openMenu(p, station);
+    }
+
+    private void requestHD(Player p,Station station) {
+        UUID id=p.getUniqueId();
+        dismiss(p);
+        offered.add(id);
+        var request=new Pending(station,clock);
+        requesting.put(id,request);
+        try {
+            ConsoleMenu.offerPack(p);
+            Bukkit.getScheduler().runTaskLater(this,()->{
+                if(requesting.remove(id,request) && nearby(p,station))
+                    send(p,"Повтори ПКМ по ПВО для открытия обычного радара.",YELLOW);
+            },1200L);
+        } catch(RuntimeException ex) {
+            requesting.remove(id);
+            send(p,"Не удалось запросить HD. Включено стандартное оформление.",YELLOW);
+            openMenu(p,station);
         }
-        dismiss(panels.get(p.getUniqueId()),false);
-        var monitor=new Monitor(this,p,station,board,link,clock);
-        panels.put(p.getUniqueId(),monitor);
-        p.sendActionBar(Component.text("ЛКМ или F — выбрать   •   Shift — выход",AQUA));
+    }
+
+    private void openMenu(Player p, Station station) {
+        UUID id=p.getUniqueId();
+        requesting.remove(id);
+        var menu = new ConsoleMenu(this,p,station,packAllowed() && hd.contains(id));
+        menus.put(id,menu);
+        render(p,menu,flights.snapshot(settings.training()));
         if(settings.sounds())p.playSound(p.getLocation(),Sound.BLOCK_NOTE_BLOCK_PLING,.45f,1.35f);
     }
 
@@ -185,78 +202,95 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
     @EventHandler public void closed(InventoryCloseEvent e) {
         if (e.getInventory().getHolder(false) instanceof Radar r) screens.remove(r.owner,r);
     }
+    private void dismiss(Player p) {
+        requesting.remove(p.getUniqueId());
+        if (menus.remove(p.getUniqueId())!=null && p.isOnline()) p.closeDialog();
+    }
+
+    private void closeMenus() {
+        for(UUID id:List.copyOf(menus.keySet())) {
+            Player p=Bukkit.getPlayer(id);
+            if(p!=null) dismiss(p);
+        }
+        menus.clear();
+        requesting.clear();
+    }
+
     @EventHandler public void quit(PlayerQuitEvent e) {
-        screens.remove(e.getPlayer().getUniqueId());
-        dismiss(panels.get(e.getPlayer().getUniqueId()),false);
+        UUID id=e.getPlayer().getUniqueId();
+        screens.remove(id);
+        menus.remove(id);
+        requesting.remove(id);
+        hd.remove(id);
+        offered.remove(id);
+    }
+    @EventHandler public void die(PlayerDeathEvent e) {dismiss(e.getEntity());}
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void otherScreen(InventoryOpenEvent e) {
+        if(e.getPlayer() instanceof Player p) dismiss(p);
+    }
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void teleport(PlayerTeleportEvent e) { dismiss(e.getPlayer()); }
+
+    private boolean nearby(Player p,Station s) {
+        return allowed(p) && !p.isInsideVehicle() && s.nearby(p.getLocation()) && s.problem(p.getWorld())==null;
     }
 
-    private void dismiss(Monitor m, boolean restore) {
-        if(m==null || !panels.remove(m.owner,m))return;
-        try { m.hide(Bukkit.getPlayer(m.owner),restore); }
-        catch(ReflectiveOperationException | RuntimeException e) {
-            getLogger().log(Level.WARNING,"Не удалось закрыть экран",e);
+    @EventHandler public void menuClick(PlayerCustomClickEvent e) {
+        var key=e.getIdentifier();
+        if(!"arenapvo".equals(key.namespace()) || !(e.getCommonConnection() instanceof PlayerGameConnection c)) return;
+        Player p=c.getPlayer();
+        UUID id=p.getUniqueId();
+        var menu=menus.get(id);
+        if(menu==null || !key.value().startsWith(menu.prefix)) return;
+        String action=key.value().substring(menu.prefix.length());
+        if(action.equals("exit") || !nearby(p,menu.station)) {dismiss(p);return;}
+        if(!menu.accept(clock))return;
+        if(action.equals("hd") && !hd.contains(id) && packAllowed()) {
+            requestHD(p,menu.station);
+            return;
+        }
+        menu.click(p,action,clock);
+        render(p,menu,flights.snapshot(settings.training()));
+    }
+
+    boolean packAllowed() { return getConfig().getBoolean("allow-hd",true); }
+    @EventHandler public void pack(PlayerResourcePackStatusEvent e) {
+        if(!ConsoleMenu.PACK.equals(e.getID()))return;
+        Player p=e.getPlayer();
+        UUID id=p.getUniqueId();
+        switch(e.getStatus()) {
+            case DOWNLOADED, ACCEPTED -> {return;}
+            case SUCCESSFULLY_LOADED -> hd.add(id);
+            default -> hd.remove(id);
+        }
+        var pending=requesting.remove(id);
+        if(pending!=null && nearby(p,pending.station())) {
+            Station station=pending.station();
+            if(!hd.contains(id))send(p,"Открываю обычное меню ПВО без HD.",YELLOW);
+            openMenu(p,station);
         }
     }
 
-    private void press(Player p) {
-        Monitor m=panels.get(p.getUniqueId());
-        if(m==null)return;
-        if(!m.here(p)||!allowed(p)||m.station.problem(p.getWorld())!=null||m.press(p,clock))dismiss(m,true);
-    }
-    @EventHandler(priority=EventPriority.LOWEST) public void hold(PlayerInteractEvent e) {
-        if (panels.containsKey(e.getPlayer().getUniqueId())) e.setCancelled(true);
-    }
-    @EventHandler public void arm(PlayerArmSwingEvent e) {
-        if(e.getHand()==EquipmentSlot.HAND && panels.containsKey(e.getPlayer().getUniqueId())) {
-            e.setCancelled(true);
-            press(e.getPlayer());
+    private void render(Player p,ConsoleMenu menu,List<Flights.Echo> snapshot) {
+        try {
+            menu.draw(p,clock,snapshot);
+        } catch(RuntimeException | LinkageError ex) {
+            getLogger().log(Level.WARNING,"Ошибка диалога ПВО",ex);
+            dismiss(p);
+            send(p,"Не удалось открыть радар. Доступен резервный список /pvo list.",YELLOW);
         }
     }
-    @EventHandler public void frame(PlayerUseUnknownEntityEvent e) {
-        if(MapLink.owns(e.getEntityId()) && e.isAttack()) press(e.getPlayer());
-    }
-    @EventHandler public void swap(PlayerSwapHandItemsEvent e) {
-        if(panels.containsKey(e.getPlayer().getUniqueId())) { e.setCancelled(true); press(e.getPlayer()); }
-    }
-    @EventHandler public void onBreak(BlockBreakEvent e) {
-        if(panels.containsKey(e.getPlayer().getUniqueId())) e.setCancelled(true);
-    }
-    @EventHandler public void attack(PrePlayerAttackEntityEvent e) {
-        if(panels.containsKey(e.getPlayer().getUniqueId())) e.setCancelled(true);
-    }
-    @EventHandler public void entityClick(PlayerInteractEntityEvent e) {
-        if(panels.containsKey(e.getPlayer().getUniqueId())) e.setCancelled(true);
-    }
-    @EventHandler public void sneak(PlayerToggleSneakEvent e) {
-        if(e.isSneaking())dismiss(panels.get(e.getPlayer().getUniqueId()),true);
-    }
-    @EventHandler public void otherScreen(InventoryOpenEvent e) {
-        dismiss(panels.get(e.getPlayer().getUniqueId()),true);
-    }
-    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void teleport(PlayerTeleportEvent e) {
-        dismiss(panels.get(e.getPlayer().getUniqueId()),false);
-    }
 
-    private void updatePanels() {
+    private void updateMenus() {
         List<Flights.Echo> dots=null;
-        for(var monitor:List.copyOf(panels.values())) {
-            Player p=Bukkit.getPlayer(monitor.owner);
-            if(!monitor.here(p)||!allowed(p)||p.isSneaking()||p.isInsideVehicle()
-                ||(clock%5==0 && monitor.station.problem(p.getWorld())!=null)) {
-                dismiss(monitor,false);continue;
-            }
-            try {
-                monitor.flush(p);
-                if(monitor.ready(clock)) {
-                    if(dots==null)dots=flights.snapshot(settings.training());
-                    monitor.update(p,clock,dots,paintQueue);
-                }
-            } catch(ReflectiveOperationException | LinkageError | RuntimeException ex) {
-                getLogger().log(Level.WARNING,"Ошибка отображения радара",ex);
-                dismiss(monitor,true);
-                send(p,"Ошибка экрана. Доступно резервное меню.",YELLOW);
-                openList(p,monitor.station);
-            }
+        for(var menu:List.copyOf(menus.values())) {
+            Player p=Bukkit.getPlayer(menu.owner);
+            if(p==null) { menus.remove(menu.owner);continue; }
+            if(!menu.ready(clock)) continue;
+            if(!nearby(p,menu.station)) {dismiss(p);continue;}
+            if(dots==null)dots=flights.snapshot(settings.training());
+            render(p,menu,dots);
         }
     }
 
@@ -315,7 +349,7 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
                 if (ok && settings.sounds()) p.playSound(p.getLocation(),Sound.BLOCK_NOTE_BLOCK_PLING,.7f,1.8f);
             }
         }
-        if(!panels.isEmpty()) updatePanels();
+        if(!menus.isEmpty()) updateMenus();
         if (screens.isEmpty() || clock % settings.interval()!=0) return;
         var snapshot=flights.snapshot(settings.training());
         for (Radar r : List.copyOf(screens.values())) {
@@ -330,14 +364,14 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
         switch (sub) {
             case "close" -> {
                 if(sender instanceof Player p) {
-                    dismiss(panels.get(p.getUniqueId()),true);
+                    dismiss(p);
                     var r=screens.get(p.getUniqueId());
                     if(r!=null)close(r);
                 }
             }
             case "list" -> {
                 if(sender instanceof Player p && allowed(p)) {
-                    Monitor current=panels.get(p.getUniqueId());
+                    ConsoleMenu current=menus.get(p.getUniqueId());
                     Block b=p.getTargetBlockExact(7);
                     Station s=current!=null ? current.station : b==null ? null : Station.find(b);
                     if(s!=null) openList(p,s);
@@ -350,7 +384,7 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
             }
             case "status" -> {
                 send(sender,flights.status(),AQUA);
-                send(sender,link==null ? "Режим списка. Проверь журнал сервера." : "Графический радар • 768×512",link==null ? YELLOW : GREEN);
+                send(sender,"Радар в окне Minecraft • управление курсором"+(sender instanceof Player p && hd.contains(p.getUniqueId()) ? " • HD" : ""),GREEN);
                 send(sender,"Радиус " + settings.radius() + " бл. • в полёте " + active.size()
                     + "/" + settings.maxActive() + " • радар " + yes(sender.hasPermission(USE))
                     + " • пуск " + yes(sender.hasPermission(FIRE))
@@ -381,11 +415,11 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
                 settings=Settings.read(getConfig());
                 flights.bind();
                 for (Radar r:List.copyOf(screens.values())) close(r);
-                for (Monitor m:List.copyOf(panels.values())) dismiss(m,true);
+                closeMenus();
                 send(sender,"Настройки загружены. " + flights.status(),GREEN);
             }
             default -> {
-                send(sender,"ПКМ — радар • ЛКМ или F по цели — пуск • Shift — выход",AQUA);
+                send(sender,"ПКМ — меню радара • ЛКМ по цели — пуск • Esc — выход",AQUA);
                 send(sender,"/pvo close — закрыть радар    /pvo list — резервный список",GRAY);
                 if (sender.hasPermission(BUILD)) {
                     send(sender,"/pvo build — наведи прицел на землю в трёх блоках от себя.",AQUA);
@@ -395,7 +429,7 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
                 send(sender,"1. Собери квадрат 3×3 из железных блоков.",WHITE);
                 send(sender,"2. На него поставь магнетит в центр и чёрный бетон по углам.",WHITE);
                 send(sender,"3. На магнетит поставь громоотвод, на каждый бетон — стержень Энда.",WHITE);
-                send(sender,"4. Нажми ПКМ по установке и наведи прицел на метку.",WHITE);
+                send(sender,"4. Нажми ПКМ по установке и выбери цель курсором.",WHITE);
                 send(sender,"/pvo check • проверить сборку     /pvo status • подключение и права",YELLOW);
             }
         }
