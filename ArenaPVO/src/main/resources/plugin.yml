@@ -1,5 +1,5 @@
 name: ArenaPVO
-version: '1.1.0'
+version: '1.2.0'
 main: ru.arenapvp.pvo.ArenaPVO
 api-version: '26.3'
 description: Радар и перехват игроками летящих целей для АренаПВП4354
@@ -8,7 +8,7 @@ commands:
   pvo:
     description: Сборка, проверка и состояние ПВО
     aliases: [пво]
-    usage: /pvo [build|help|check|status|reload]
+    usage: /pvo [build|close|list|help|check|status|reload]
 permissions:
   arenapvo.use:
     default: true
