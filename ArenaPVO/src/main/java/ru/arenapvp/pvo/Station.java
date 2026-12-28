@@ -9,7 +9,7 @@ import org.bukkit.block.BlockFace;
 import org.bukkit.block.data.Directional;
 import org.bukkit.block.data.type.LightningRod;
 
-// The lodestone is the anchor. Nothing is written into the world or its chunks.
+// The upper lodestone is the anchor, also when a seed lodestone remains in the base.
 record Station(UUID world, int x, int y, int z) {
     static int dx(int tube) { return (tube & 1) == 0 ? -1 : 1; }
     static int dz(int tube) { return (tube & 2) == 0 ? -1 : 1; }
@@ -22,7 +22,9 @@ record Station(UUID world, int x, int y, int z) {
         if (type == Material.IRON_BLOCK) { y++; range = 1; }
         else if (type == Material.BLACK_CONCRETE) range = 1;
         else if (type == Material.END_ROD) { y--; range = 1; }
-        else if (type != Material.LODESTONE) {
+        else if (type == Material.LODESTONE) {
+            if (y+1 < w.getMaxHeight() && w.getBlockAt(clicked.getX(),y+1,clicked.getZ()).getType()==Material.LODESTONE) y++;
+        } else {
             if (!type.name().endsWith("LIGHTNING_ROD")) return null;
             y--;
         }
@@ -46,7 +48,8 @@ record Station(UUID world, int x, int y, int z) {
             if (!w.isChunkLoaded((x + dx(i)) >> 4, (z + dz(i)) >> 4)) return "Часть установки не загружена.";
         if (w.getBlockAt(x,y,z).getType() != Material.LODESTONE) return "В центре нужен магнетит.";
         for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
-            if (w.getBlockAt(x+a,y-1,z+b).getType() != Material.IRON_BLOCK)
+            Material base = w.getBlockAt(x+a,y-1,z+b).getType();
+            if (base != Material.IRON_BLOCK && !(a==0 && b==0 && base==Material.LODESTONE))
                 return "Нужен железный блок в точке " + coords(x+a,y-1,z+b);
         }
         for (int i=0; i<4; i++) {

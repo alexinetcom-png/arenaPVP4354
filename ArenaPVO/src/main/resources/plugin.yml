@@ -1,5 +1,5 @@
 name: ArenaPVO
-version: '1.0.0'
+version: '1.1.0'
 main: ru.arenapvp.pvo.ArenaPVO
 api-version: '26.3'
 description: Радар и перехват игроками летящих целей для АренаПВП4354
@@ -8,7 +8,7 @@ commands:
   pvo:
     description: Сборка, проверка и состояние ПВО
     aliases: [пво]
-    usage: /pvo [help|check|status|reload]
+    usage: /pvo [build|help|check|status|reload]
 permissions:
   arenapvo.use:
     default: true
@@ -19,3 +19,6 @@ permissions:
   arenapvo.admin:
     default: op
     description: Перечитывать настройки ПВО
+  arenapvo.build:
+    default: op
+    description: Мгновенно собирать ПВО из блоков без расхода предметов

@@ -35,6 +35,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import static net.kyori.adventure.text.format.NamedTextColor.*;
 
 public final class ArenaPVO extends JavaPlugin implements Listener {
+    private static final String BUILD = "arenapvo.build";
     private static final String USE = "arenapvo.use", FIRE = "arenapvo.fire", ADMIN = "arenapvo.admin";
     private static final Component PREFIX = Component.text("ПВО ",AQUA).append(Component.text("› ",DARK_GRAY));
     private final Map<Station,Magazine> magazines = new HashMap<>();
@@ -91,9 +92,33 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
         Block clicked=e.getClickedBlock();
         if (clicked==null) return;
         Station station = Station.find(clicked);
-        if (station==null) return;
         Player p=e.getPlayer();
+        if (station==null) {
+            if (clicked.getType()!=Material.LODESTONE || e.getMaterial()==Material.COMPASS || !p.hasPermission(BUILD))
+                return;
+            e.setCancelled(true);
+            assemble(p,clicked);
+            return;
+        }
         e.setCancelled(true);
+        open(p,station);
+    }
+
+    private void assemble(Player p, Block target) {
+        if (!p.hasPermission(BUILD)) { send(p,"Для автосборки нужно право " + BUILD + ".",RED); return; }
+        if (!allowed(p) || p.getGameMode()==GameMode.ADVENTURE) {
+            send(p,"Для сборки нужны право " + USE + " и режим выживания или творчества.",RED); return;
+        }
+        if (target==null) { send(p,"Наведи прицел на землю в 2–6 блоках от себя или на магнетит.",YELLOW); return; }
+        Station existing=Station.find(target);
+        if (existing!=null) { open(p,existing); return; }
+        Assembler.Result result=Assembler.build(p,target);
+        if (result.error()!=null) { send(p,result.error(),RED); return; }
+        send(p,"Установка собрана. ПКМ по любой детали открывает радар.",GREEN);
+        open(p,result.station());
+    }
+
+    private void open(Player p, Station station) {
         if (!allowed(p)) { send(p,"Для радара нужно право " + USE + " и игровой режим вне наблюдения.",RED); return; }
         if (!station.nearby(p.getLocation())) return;
         Radar radar = new Radar(this,station,p);
@@ -189,11 +214,16 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
     @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
         String sub = args.length==0 ? "help" : args[0].toLowerCase(Locale.ROOT);
         switch (sub) {
+            case "build" -> {
+                if (sender instanceof Player p) assemble(p,p.getTargetBlockExact(7));
+                else send(sender,"Зайди в игру и наведи прицел на площадку.",YELLOW);
+            }
             case "status" -> {
                 send(sender,flights.status(),AQUA);
                 send(sender,"Радиус " + settings.radius() + " бл. • в полёте " + active.size()
                     + "/" + settings.maxActive() + " • радар " + yes(sender.hasPermission(USE))
-                    + " • пуск " + yes(sender.hasPermission(FIRE)),WHITE);
+                    + " • пуск " + yes(sender.hasPermission(FIRE))
+                    + " • автосборка " + (sender.hasPermission(BUILD) ? "доступна" : "запрещена"),WHITE);
             }
             case "check" -> {
                 if (!(sender instanceof Player p)) { send(sender,"Проверяй установку в игре.",YELLOW); break; }
@@ -204,7 +234,11 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
                     if (b.getType()!=Material.LODESTONE) { send(p,"Для диагностики наведи прицел на магнетит.",YELLOW); break; }
                     s = new Station(b.getWorld().getUID(),b.getX(),b.getY(),b.getZ());
                     String problem=s.problem(b.getWorld());
-                    if (problem!=null) { send(p,problem,RED); break; }
+                    if (problem!=null) {
+                        send(p,problem,RED);
+                        if (p.hasPermission(BUILD)) send(p,"ПКМ по магнетиту или /pvo build — собрать автоматически.",AQUA);
+                        break;
+                    }
                 }
                 int clear=0;
                 for(int i=0;i<4;i++) if(s.launchPoint(p.getWorld(),i)!=null) clear++;
@@ -219,7 +253,11 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
                 send(sender,"Настройки загружены. " + flights.status(),GREEN);
             }
             default -> {
-                send(sender,"Как собрать установку",AQUA);
+                if (sender.hasPermission(BUILD)) {
+                    send(sender,"/pvo build — наведи прицел на землю в трёх блоках от себя.",AQUA);
+                    send(sender,"Или нажми ПКМ по одиночному магнетиту. Радар откроется сразу.",GREEN);
+                }
+                send(sender,"Сборка вручную",AQUA);
                 send(sender,"1. Собери квадрат 3×3 из железных блоков.",WHITE);
                 send(sender,"2. На него поставь магнетит в центр и чёрный бетон по углам.",WHITE);
                 send(sender,"3. На магнетит поставь громоотвод, на каждый бетон — стержень Энда.",WHITE);
@@ -234,6 +272,7 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
     @Override public List<String> onTabComplete(CommandSender sender, Command c, String label, String[] args) {
         if (args.length!=1) return List.of();
         var list=new ArrayList<>(List.of("help","check","status"));
+        if (sender.hasPermission(BUILD)) list.add("build");
         if (sender.hasPermission(ADMIN)) list.add("reload");
         return list.stream().filter(s -> s.startsWith(args[0].toLowerCase(Locale.ROOT))).toList();
     }
