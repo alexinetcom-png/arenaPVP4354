@@ -1,0 +1,14 @@
+name: ArenaShahed
+version: '1.0.0'
+main: ru.arenapvp.shahed.ArenaShahed
+api-version: '26.3'
+description: Управляемый RP-дрон для АренаПВП4354
+commands:
+  shahed:
+    description: Запустить дрон или закончить полёт
+    aliases: [shahid, шахед]
+    usage: /shahed [stop|help]
+permissions:
+  arenashahed.use:
+    description: Разрешает запуск дрона
+    default: op
