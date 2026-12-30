@@ -1,0 +1,21 @@
+name: ArenaDiplomacy
+main: ru.arenapvp.diplomacy.ArenaDiplomacy
+version: '1.0.0'
+description: Государства, дипломатия, гражданство и казна для arenaPVP4354
+api-version: '26.3'
+softdepend: [Essentials, GrossiaPhone, RPDocuments]
+commands:
+  country:
+    aliases: [страна, страны, diplomacy]
+    description: Открыть меню государства
+    usage: /country
+permissions:
+  arenadiplomacy.use:
+    default: true
+    description: Открывать меню и участвовать в жизни страны
+  arenadiplomacy.create:
+    default: op
+    description: Основать государство
+  arenadiplomacy.admin:
+    default: op
+    description: Перечитать настройки и проверить спорный платёж
