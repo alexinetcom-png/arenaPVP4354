@@ -384,6 +384,9 @@ public final class ArenaPVO extends JavaPlugin implements Listener {
             }
             case "status" -> {
                 send(sender,flights.status(),AQUA);
+                send(sender,String.format(Locale.ROOT,"%s • до %.1f бл/с • пауза %.2f с",
+                    settings.duelBalance() ? "Дуэль" : "Классика",
+                    settings.interceptorSpeed()*20,settings.launchDelay()/20.0),AQUA);
                 send(sender,"Радар в окне Minecraft • управление курсором"+(sender instanceof Player p && hd.contains(p.getUniqueId()) ? " • HD" : ""),GREEN);
                 send(sender,"Радиус " + settings.radius() + " бл. • в полёте " + active.size()
                     + "/" + settings.maxActive() + " • радар " + yes(sender.hasPermission(USE))

@@ -40,18 +40,44 @@ class RadarTest {
         assertEquals(512,s.radius());
         assertEquals(4,m.count(0));
         for(int i=0;i<4;i++) {
-            long t=i*25L;
+            long t=i*40L;
             assertEquals(i,m.choose(t,j->true));
             m.spend(i,t,s);
             assertEquals(-1,m.choose(t,j->true));
-            assertEquals(-1,m.choose(t+24,j->true));
+            assertEquals(-1,m.choose(t+39,j->true));
         }
         assertEquals(-1,m.choose(100,j->true));
         assertEquals(0,m.count(299));
         assertEquals(1,m.count(300));
         assertEquals(0,m.choose(300,j->true));
-        assertEquals(2,m.count(325));
-        assertTrue(m.idle(375));
+        assertEquals(2,m.count(340));
+        assertTrue(m.idle(420));
+    }
+
+    @Test void oldSettingsApplyNewBalanceAndClassicModeRestoresTheOriginalRate() {
+        var config=new YamlConfiguration();
+        config.set("launch-delay-ticks",25);
+        config.set("speed",4.5);
+        var duel=Settings.read(config);
+        assertTrue(duel.duelBalance());
+        assertEquals(4.05,duel.interceptorSpeed(),1e-8);
+        assertEquals(40,duel.launchDelay());
+        config.set("duel-balance",false);
+        var classic=Settings.read(config);
+        assertEquals(4.5,classic.interceptorSpeed());
+        assertEquals(25,classic.launchDelay());
+        // Four contacts during the first four seconds at 20 TPS.
+        assertEquals(2,launchesInFourSeconds(duel));
+        assertEquals(4,launchesInFourSeconds(classic));
+    }
+
+    private int launchesInFourSeconds(Settings s) {
+        Magazine m=new Magazine();
+        for (int tick=0;tick<80;tick++) {
+            int tube=m.choose(tick,i->true);
+            if (tube>=0) m.spend(tube,tick,s);
+        }
+        return 4-m.count(80);
     }
 
     @Test void blockedTubesAreSkippedWithoutSpendingACharge() {

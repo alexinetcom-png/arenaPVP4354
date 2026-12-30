@@ -9,6 +9,7 @@ import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.BlockDisplay;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,7 +24,15 @@ class InterceptorTest {
     private final Flights.Track target = mock(Flights.Track.class);
     private final Block space = mock(Block.class);
     private final Station station = new Station(worldId,0,66,0);
-    private final Settings options = new Settings(512,true,300,25,16,4.5,280,5,false);
+    private final Settings options = testOptions(true);
+
+    private static Settings testOptions(boolean duel) {
+        var config=new YamlConfiguration();
+        config.set("sounds",false); // Unit tests have no server sound registry.
+        config.set("duel-balance",duel);
+        return Settings.read(config);
+    }
+
     private final List<BlockDisplay> displays = new ArrayList<>();
     private MockedStatic<Bukkit> bukkit;
     private Interceptor shot;
@@ -67,6 +76,40 @@ class InterceptorTest {
             return;
         }
         fail("No interception");
+    }
+
+    @Test void droneCanBreakAwayButStraightApproachIsStillIntercepted() {
+        checkPaths(false,1.13,14,5.5);
+    }
+
+    @Test void rocketCanBreakAwayButStraightApproachIsStillIntercepted() {
+        checkPaths(true,2.425,26,8);
+    }
+
+    private void checkPaths(boolean rocket, double speed, int turnTick, double degrees) {
+        when(target.rocket()).thenReturn(rocket);
+        assertEquals(MISSED,runFlight(options,speed,turnTick,degrees));
+        verify(target,never()).intercept();
+        assertEquals(SUCCESS,runFlight(options,speed,turnTick,0));
+        assertEquals(SUCCESS,runFlight(testOptions(false),speed,turnTick,degrees));
+        verify(target,times(2)).intercept();
+    }
+
+    private Interceptor.Result runFlight(Settings settings, double speed, int turnTick, double degrees) {
+        at=new Location(world,201.5,72.45,1.5);
+        when(target.position()).thenReturn(at);
+        var interceptor=new Interceptor(UUID.randomUUID(),target,station,settings,
+            new Location(world,1.5,69.9,1.5,0,-90));
+        for (int t=1;t<=settings.life();t++) {
+            double angle=Math.toRadians(180-degrees*Math.clamp(t-turnTick,0,12));
+            at.add(speed*Math.cos(angle),0,speed*Math.sin(angle));
+            var result=interceptor.tick();
+            if (result!=FLYING) {
+                interceptor.remove();
+                return result;
+            }
+        }
+        return FLYING;
     }
 
     @Test void crossingUnloadedGapDoesNotReadBlocksOrCreateEntities() {

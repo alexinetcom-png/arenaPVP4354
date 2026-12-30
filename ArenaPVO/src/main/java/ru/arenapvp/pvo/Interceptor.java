@@ -15,7 +15,7 @@ import org.joml.Matrix4f;
 
 final class Interceptor {
     enum Result {
-        FLYING(""), SUCCESS("Цель сбита"), LOST("Сигнал потерян"),
+        FLYING(""), SUCCESS("Цель сбита"), LOST("Сигнал потерян"), MISSED("Промах"),
         WALL("Перехватчик встретил препятствие"), TIMEOUT("Время полёта истекло");
         final String text;
         Result(String text) { this.text = text; }
@@ -39,6 +39,8 @@ final class Interceptor {
     final Station station;
     private final Settings options;
     private final Location tip;
+    private final double turnCos, turnSin;
+    private Vector heading;
     private final List<BlockDisplay> parts = new ArrayList<>();
     private int age;
 
@@ -48,6 +50,9 @@ final class Interceptor {
         this.station = station;
         this.options = options;
         this.tip = start;
+        double turn = Math.toRadians(target.rocket() ? 10 : 5.5);
+        this.turnCos = Math.cos(turn);
+        this.turnSin = Math.sin(turn);
     }
 
     void launch() {
@@ -67,7 +72,19 @@ final class Interceptor {
 
         // A short vertical departure clears the other three rods before turning.
         Vector direction = age <= 3 ? new Vector(0,1,0) : point.toVector().subtract(tip.toVector()).normalize();
-        double step = age <= 3 ? .85 : Math.min(distance, Math.min(options.speed(), 1.2 + (age-3)*.65));
+        if (age > 3 && options.duelBalance()) {
+            // First aim is free after clearing the station. A flyby ends the shot.
+            if (heading != null) {
+                double dot = heading.dot(direction);
+                if (dot < 0) return Result.MISSED;
+                if (dot < turnCos) {
+                    Vector sideways = direction.subtract(heading.clone().multiply(dot)).normalize();
+                    direction = heading.multiply(turnCos).add(sideways.multiply(turnSin));
+                }
+            }
+            heading = direction.clone();
+        }
+        double step = age <= 3 ? .85 : Math.min(distance, Math.min(options.interceptorSpeed(), 1.2 + (age-3)*.65));
         Vector move = direction.clone().multiply(step);
         tip.setDirection(direction);
         World w = tip.getWorld();

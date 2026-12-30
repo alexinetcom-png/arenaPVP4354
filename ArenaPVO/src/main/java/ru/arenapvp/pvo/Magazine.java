@@ -28,7 +28,7 @@ final class Magazine {
 
     void spend(int i, long now, Settings s) {
         ready[i] = now + s.recharge();
-        next = now + s.delay();
+        next = now + s.launchDelay();
         cursor = (i+1)%4;
     }
 }
